@@ -8,6 +8,12 @@ export function renderConsentView(
 ): void {
   const { debitAmount, receiveAmount, expiresAt } = quoteRes.quote;
   const fixedSend = quoteRes.paymentType === 'FIXED_SEND';
+  const savings   = quoteRes.savings ?? null;
+
+  // When auto-save is on, the user is debited the bill PLUS the savings top-up.
+  const totalDebitValue = savings
+    ? (BigInt(debitAmount.value) + BigInt(savings.amount.value)).toString()
+    : debitAmount.value;
 
   function summaryRow(label: string, amount: { value: string; assetCode: string; assetScale: number }, isFixed: boolean): string {
     return `
@@ -29,8 +35,24 @@ export function renderConsentView(
       </div>
 
       <div class="quote-summary">
-        ${summaryRow('You send', debitAmount, fixedSend)}
+        ${summaryRow('You pay', debitAmount, fixedSend)}
         ${summaryRow('Recipient receives', receiveAmount, !fixedSend)}
+        ${savings ? `
+          <div class="summary-row summary-row-savings">
+            <span class="label">🏦 Auto-save to pension</span>
+            <span class="value-group">
+              <span class="value">+ ${formatMoney(savings.amount.value, savings.amount.assetCode, savings.amount.assetScale)}</span>
+            </span>
+          </div>
+          <hr class="divider" style="margin:0" />
+          <div class="summary-row summary-row-total">
+            <span class="label"><strong>Total debited</strong></span>
+            <span class="value-group">
+              <span class="value"><strong>${formatMoney(totalDebitValue, debitAmount.assetCode, debitAmount.assetScale)}</strong></span>
+            </span>
+          </div>
+          <p class="muted">One approval covers both — and your payment is always made first.</p>
+        ` : ''}
         ${expiresAt ? `
           <hr class="divider" style="margin:0" />
           <p class="muted">Quote expires at <strong>${new Date(expiresAt).toLocaleTimeString()}</strong></p>

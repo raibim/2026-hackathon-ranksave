@@ -62,7 +62,47 @@ remitRouter.post('/quote', requireAuth, async (req, res, next) => {
       userId: req.user!.id,
     });
 
-    res.json(result);
+    // ─── Pension auto-save ──────────────────────────────────────────────────
+    // If the user has savings enabled, charge an extra `savingsPercent` of what
+    // they pay (on top of the bill) into their own savings wallet. This creates a
+    // second PENDING transaction (kind=SAVINGS) linked to the bill; one consent
+    // later funds both (see /consent), and the bill is always paid first (/callback).
+    let savings: {
+      transactionId: string;
+      amount: { value: string; assetCode: string; assetScale: number };
+    } | null = null;
+
+    const [me] = await db.select().from(users).where(eq(users.id, req.user!.id));
+    const percent = me?.savingsPercent ?? 0;
+
+    if (me?.savingsEnabled && me.savingsWalletAddress && percent > 0) {
+      // Savings rides on the actual debit (what the sender pays), in the sender's currency.
+      const billDebit    = BigInt(result.quote.debitAmount.value);
+      const savingsValue  = (billDebit * BigInt(percent)) / 100n;
+
+      if (savingsValue > 0n) {
+        try {
+          const savingsResult = await createQuoteTransaction({
+            senderWalletAddress,                       // same spending wallet
+            receiverWalletAddress: me.savingsWalletAddress,
+            amount:      savingsValue.toString(),
+            paymentType: 'FIXED_SEND',
+            userId:      req.user!.id,
+            kind:        'SAVINGS',
+            parentTransactionId: result.transactionId,
+          });
+          savings = {
+            transactionId: savingsResult.transactionId,
+            amount:        savingsResult.quote.debitAmount,
+          };
+        } catch (savErr) {
+          // Never let a savings hiccup block the actual payment — just skip it.
+          console.error('[remit/quote] Savings quote failed, continuing without it:', savErr);
+        }
+      }
+    }
+
+    res.json({ ...result, savings });
   } catch (err) {
     next(err);
   }
@@ -89,6 +129,22 @@ remitRouter.post('/consent', requireAuth, async (req, res, next) => {
     }
     if (tx.status !== 'PENDING') return res.status(400).json({ error: `Transaction is ${tx.status}, expected PENDING` });
 
+    // A pension top-up created alongside this payment (kind=SAVINGS). We fund both
+    // under ONE interactive grant: the user consents once, to the combined total.
+    const [savingsTx] = await db
+      .select()
+      .from(transactions)
+      .where(and(
+        eq(transactions.parentTransactionId, transactionId),
+        eq(transactions.kind, 'SAVINGS'),
+        eq(transactions.status, 'PENDING'),
+      ));
+
+    // Grant limit = bill + savings (same wallet, same currency, so we just add).
+    const totalDebit = (
+      BigInt(tx.debitAmount!) + (savingsTx ? BigInt(savingsTx.debitAmount!) : 0n)
+    ).toString();
+
     const client        = await getClient();
     const sendingWallet = await client.walletAddress.get({ url: tx.senderWalletAddress });
 
@@ -108,7 +164,7 @@ remitRouter.post('/consent', requireAuth, async (req, res, next) => {
               identifier: sendingWallet.id,
               limits: {
                 debitAmount: {
-                  value:      tx.debitAmount!,
+                  value:      totalDebit,
                   assetCode:  tx.assetCode,
                   assetScale: tx.assetScale,
                 },
@@ -143,6 +199,14 @@ remitRouter.post('/consent', requireAuth, async (req, res, next) => {
         updatedAt:          new Date(),
       })
       .where(eq(transactions.id, transactionId));
+
+    // Move the linked savings row in lock-step so it isn't re-quoted or shown as pending.
+    if (savingsTx) {
+      await db
+        .update(transactions)
+        .set({ status: 'AWAITING_GRANT', updatedAt: new Date() })
+        .where(eq(transactions.id, savingsTx.id));
+    }
 
     res.json({ interactUrl: outgoingGrant.interact.redirect });
   } catch (err) {
@@ -187,7 +251,22 @@ remitRouter.get('/status/:id', async (req, res, next) => {
       .where(eq(transactions.id, req.params.id));
 
     if (!tx) return res.status(404).json({ error: 'Transaction not found' });
-    res.json(tx);
+
+    // Attach the linked pension top-up (if any) so the status view can show its outcome.
+    const [savingsTx] = await db
+      .select({
+        status:      transactions.status,
+        debitAmount: transactions.debitAmount,
+        assetCode:   transactions.assetCode,
+        assetScale:  transactions.assetScale,
+      })
+      .from(transactions)
+      .where(and(
+        eq(transactions.parentTransactionId, tx.id),
+        eq(transactions.kind, 'SAVINGS'),
+      ));
+
+    res.json({ ...tx, savings: savingsTx ?? null });
   } catch (err) {
     next(err);
   }

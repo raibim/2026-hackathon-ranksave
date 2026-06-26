@@ -3,6 +3,33 @@ import { escapeHtml } from '../escape';
 import { formatMoney } from '../money';
 import { isQuoteExpired } from '../txStatus';
 
+// The pension auto-save outcome that rode along with this payment.
+function savingsRow(tx: Transaction): string {
+  const s = tx.savings;
+  if (!s) return '';
+
+  if (s.status === 'COMPLETED') {
+    return `
+      <div class="summary-row summary-row-savings">
+        <span class="label">🏦 Saved to pension</span>
+        <span class="value">+ ${formatMoney(s.debitAmount, s.assetCode, s.assetScale)}</span>
+      </div>`;
+  }
+  if (s.status === 'FAILED') {
+    return `
+      <div class="summary-row">
+        <span class="label">🏦 Pension save</span>
+        <span class="value muted">Skipped — payment came first</span>
+      </div>`;
+  }
+  // PENDING / AWAITING_GRANT — still settling
+  return `
+    <div class="summary-row">
+      <span class="label">🏦 Pension save</span>
+      <span class="value muted">Processing…</span>
+    </div>`;
+}
+
 function txDetails(id: string, paymentUrl: string | null): string {
   return `
     <details class="tx-details">
@@ -90,6 +117,7 @@ export function renderStatusView(container: HTMLElement, transactionId: string):
               <span class="label">They received</span>
               <span class="value">${formatMoney(tx.receiveAmount, receiveCode, receiveScale)}</span>
             </div>
+            ${savingsRow(tx)}
           </div>
           ${txDetails(tx.id, tx.outgoingPaymentUrl)}
           <a href="#/remit" class="btn btn-africa-primary">New Payment</a>

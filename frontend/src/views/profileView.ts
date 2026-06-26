@@ -58,6 +58,37 @@ export async function renderProfileView(container: HTMLElement): Promise<void> {
           <label for="p-avatar">Profile picture</label>
           <input id="p-avatar" name="avatar" type="file" accept="image/*" class="input" />
         </div>
+
+        <hr class="divider" />
+
+        <div class="savings-settings">
+          <div class="savings-settings-head">
+            <h3 class="savings-settings-title">🔮 Auto-save for future you</h3>
+            <label class="switch">
+              <input type="checkbox" id="p-savings-enabled" ${user.savingsEnabled ? 'checked' : ''} />
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+          <p class="muted">Spend like normal — we'll quietly stack a slice into your own savings wallet on top of every payment. Running low? Your payment always comes first.</p>
+
+          <div class="field">
+            <label for="p-savings-wallet">Savings wallet address</label>
+            <input id="p-savings-wallet" type="text" class="input"
+              placeholder="$ilp.interledger-test.dev/your-savings"
+              value="${escapeHtml(user.savingsWalletAddress ? toPointer(user.savingsWalletAddress) : '')}" />
+          </div>
+
+          <div class="field">
+            <label for="p-savings-percent">Save percentage</label>
+            <div class="amount-wrap">
+              <input id="p-savings-percent" type="number" min="0" max="100" step="1" class="input"
+                placeholder="10" value="${user.savingsPercent ?? ''}" />
+              <span class="amount-currency">%</span>
+            </div>
+            <span class="field-hint">e.g. 10 means 10% of each payment is also saved.</span>
+          </div>
+        </div>
+
         <div id="profile-error"   class="error-msg"     hidden></div>
         <div id="profile-success" class="success-msg"   hidden>Saved!</div>
         <button type="submit" class="btn btn-primary" id="profile-btn">Save changes</button>
@@ -101,11 +132,17 @@ export async function renderProfileView(container: HTMLElement): Promise<void> {
     successDiv.hidden = true;
 
     try {
-      const data: Record<string, string | undefined> = {
+      const savingsPercentRaw = form.querySelector<HTMLInputElement>('#p-savings-percent')!.value.trim();
+
+      const data: Record<string, unknown> = {
         displayName:   (form.querySelector<HTMLInputElement>('#p-name')!.value).trim()   || undefined,
         email:         (form.querySelector<HTMLInputElement>('#p-email')!.value).trim()  || undefined,
         walletAddress: (form.querySelector<HTMLInputElement>('#p-wallet')!.value).trim() || '',
         password:       form.querySelector<HTMLInputElement>('#p-password')!.value       || undefined,
+        // Pension savings settings
+        savingsWalletAddress: form.querySelector<HTMLInputElement>('#p-savings-wallet')!.value.trim(),
+        savingsEnabled:       form.querySelector<HTMLInputElement>('#p-savings-enabled')!.checked,
+        savingsPercent:       savingsPercentRaw === '' ? 0 : Number(savingsPercentRaw),
       };
 
       const file = avatarInput.files?.[0];
@@ -116,7 +153,7 @@ export async function renderProfileView(container: HTMLElement): Promise<void> {
           r.onerror = reject;
           r.readAsDataURL(file);
         });
-        (data as Record<string, string | undefined>)['avatar'] = b64;
+        data['avatar'] = b64;
       }
 
       const updated = await api.auth.update(data as Parameters<typeof api.auth.update>[0]);

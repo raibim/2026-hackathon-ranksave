@@ -1,11 +1,125 @@
 import { Router } from 'express';
 import { eq, and } from 'drizzle-orm';
+import type { WalletAddress } from '@interledger/open-payments';
 import { db } from '../db';
 import { transactions, paymentRequests, postUnlocks } from '../db/schema';
 import { getClient, isFinalizedGrant } from '../lib/openPayments';
 import { config } from '../config';
 
 export const callbackRouter = Router();
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Poll an outgoing payment until it has actually moved money (sentAmount > 0) or
+// failed, so we know the bill drew from the balance before we attempt savings.
+async function waitUntilSent(
+  client: Awaited<ReturnType<typeof getClient>>,
+  url: string,
+  accessToken: string,
+  attempts = 8,
+): Promise<void> {
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const op = await client.outgoingPayment.get({ url, accessToken });
+      const sent = BigInt(op.sentAmount?.value ?? '0');
+      const debit = BigInt(op.debitAmount?.value ?? '0');
+      if (op.failed || (sent > 0n && sent >= debit)) return;
+    } catch {
+      // transient — keep polling
+    }
+    await sleep(1200);
+  }
+}
+
+// Mark an incoming payment complete so its received funds settle into the
+// receiver's spendable balance. Needs a fresh (non-interactive) incoming-payment
+// grant on the receiver's auth server — the same kind we use to create it.
+async function completeIncomingPayment(
+  client: Awaited<ReturnType<typeof getClient>>,
+  walletUrl: string,
+  incomingPaymentUrl: string,
+): Promise<void> {
+  try {
+    const wallet = await client.walletAddress.get({ url: walletUrl });
+    const grant = await client.grant.request(
+      { url: wallet.authServer },
+      { access_token: { access: [{ type: 'incoming-payment', actions: ['read', 'complete'] }] } },
+    );
+    if (isFinalizedGrant(grant)) {
+      await client.incomingPayment.complete({ url: incomingPaymentUrl, accessToken: grant.access_token.value });
+    }
+  } catch (err) {
+    console.error('[callback] Could not complete savings incoming payment:', err instanceof Error ? err.message : err);
+  }
+}
+
+// Execute the pension top-up linked to a just-completed payment, reusing the
+// same finalised grant. Best-effort: any failure (typically insufficient funds
+// after the bill) marks the savings row FAILED and is otherwise swallowed.
+async function runSavingsContribution(
+  parentId: string,
+  accessToken: string,
+  sendingWallet: WalletAddress,
+): Promise<void> {
+  const [savingsTx] = await db
+    .select()
+    .from(transactions)
+    .where(and(
+      eq(transactions.parentTransactionId, parentId),
+      eq(transactions.kind, 'SAVINGS'),
+    ));
+
+  // Only act on a savings row still waiting to be funded.
+  if (!savingsTx || (savingsTx.status !== 'AWAITING_GRANT' && savingsTx.status !== 'PENDING')) return;
+
+  try {
+    const client = await getClient();
+
+    // Make sure the bill has pulled its funds first, so priority is real.
+    const [bill] = await db.select().from(transactions).where(eq(transactions.id, parentId));
+    if (bill?.outgoingPaymentUrl) {
+      await waitUntilSent(client, bill.outgoingPaymentUrl, accessToken);
+    }
+
+    const savingsPayment = await client.outgoingPayment.create(
+      { url: sendingWallet.resourceServer, accessToken },
+      {
+        walletAddress: sendingWallet.id,
+        quoteId:       savingsTx.quoteUrl!,
+        metadata:      { description: 'RankSave pension auto-save' },
+      },
+    );
+
+    // Wait for the transfer to actually deliver, then COMPLETE the incoming
+    // payment. We create it open-ended (FIXED_SEND), and an open incoming payment
+    // never auto-completes — so without this the funds reach the savings wallet
+    // but stay "pending" and never show up in its spendable balance.
+    await waitUntilSent(client, savingsPayment.id, accessToken);
+    if (savingsTx.incomingPaymentUrl) {
+      await completeIncomingPayment(client, savingsTx.receiverWalletAddress, savingsTx.incomingPaymentUrl);
+    }
+
+    await db
+      .update(transactions)
+      .set({
+        status:             'COMPLETED',
+        outgoingPaymentUrl: savingsPayment.id,
+        updatedAt:          new Date(),
+      })
+      .where(eq(transactions.id, savingsTx.id));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error('[callback] Savings top-up skipped:', message);
+    await db
+      .update(transactions)
+      .set({
+        status:       'FAILED',
+        errorMessage: 'Skipped this time — your payment came first (not enough left to save).',
+        updatedAt:    new Date(),
+      })
+      .where(eq(transactions.id, savingsTx.id));
+  }
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /api/callback
@@ -100,7 +214,7 @@ callbackRouter.get('/', async (req, res) => {
       {
         walletAddress: sendingWallet.id,
         quoteId:       tx.quoteUrl!,       // quoteId = full quote URL from Step 5 of /quote
-        metadata:      { description: 'OpenRemit payment' },
+        metadata:      { description: 'RankSave payment' },
       }
     );
 
@@ -112,6 +226,13 @@ callbackRouter.get('/', async (req, res) => {
         updatedAt:          new Date(),
       })
       .where(eq(transactions.id, transactionId));
+
+    // ─── Pension auto-save (best-effort, AFTER the bill) ─────────────────────
+    // A SAVINGS row linked to this payment shares the single grant we just
+    // finalised. We deliberately run it second so the bill is never starved:
+    // we wait for the bill to actually pull funds, then try the top-up. If the
+    // wallet is now short, this one transfer fails and the bill stays paid.
+    await runSavingsContribution(transactionId, finalizedGrant.access_token.value, sendingWallet);
 
     // If this payment fulfils a payment request, close the request too.
     // (On failure the request stays PENDING so the payer can retry.)

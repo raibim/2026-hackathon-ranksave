@@ -18,6 +18,10 @@ export interface QuoteFlowInput {
   amount:      string;
   paymentType: 'FIXED_SEND' | 'FIXED_RECEIVE';
   userId:      string;
+  /** 'PAYMENT' (default) or 'SAVINGS' for an auto-save top-up. */
+  kind?:                'PAYMENT' | 'SAVINGS';
+  /** For a SAVINGS transaction, the id of the parent PAYMENT it rode along with. */
+  parentTransactionId?: string;
   /**
    * Runs after both wallets are resolved but BEFORE any Open Payments resource
    * is created. Throw to abort — e.g. a payment request whose denominating
@@ -129,6 +133,8 @@ export async function createQuoteTransaction(input: QuoteFlowInput): Promise<Quo
   await db.insert(transactions).values({
     id,
     status:                'PENDING',
+    kind:                  input.kind ?? 'PAYMENT',
+    parentTransactionId:   input.parentTransactionId ?? null,
     paymentType:           input.paymentType,
     senderWalletAddress:   senderUrl,
     receiverWalletAddress: receiverUrl,

@@ -8,13 +8,13 @@ import { renderProfileView } from './views/profileView';
 import { renderHistoryView } from './views/historyView';
 import { renderQuoteView }   from './views/quoteView';
 import { renderReceiveView } from './views/receiveView';
-import { renderConsentView } from './views/consentView';
+import { renderSavingsView } from './views/savingsView';
+import { renderShopView, renderStoreView } from './views/shopView';
 import { renderStatusView }        from './views/statusView';
 import { renderPublicProfileView } from './views/publicProfileView';
 import { renderNewsView }          from './views/newsView';
 import { renderNewsArticleView }   from './views/newsArticleView';
 import type { UnlockOutcome }      from './views/newsArticleView';
-import type { QuoteResponse } from './api';
 
 const view    = document.getElementById('view')!;
 const nav     = document.getElementById('main-nav')!;
@@ -22,7 +22,6 @@ const navLinks = nav.querySelectorAll<HTMLAnchorElement>('.nav-link');
 
 // ─── State ────────────────────────────────────────────────────────────────────
 
-let pendingQuote: QuoteResponse | null = null;
 let cachedUser:   User | null          = null;
 
 // ─── Nav helpers ──────────────────────────────────────────────────────────────
@@ -36,22 +35,12 @@ function updateNav(route: string): void {
 
 // ─── Remit sub-views ──────────────────────────────────────────────────────────
 
-function showConsent(): void {
-  if (!pendingQuote) { window.location.hash = '#/remit'; return; }
-  renderConsentView(view, pendingQuote, () => {
-    if (cachedUser) showRemit(cachedUser);
-  });
-}
-
 function showStatus(id: string): void {
   renderStatusView(view, id);
 }
 
 async function showRemit(user: User): Promise<void> {
-  renderQuoteView(view, user, (res: QuoteResponse) => {
-    pendingQuote = res;
-    showConsent();
-  });
+  renderQuoteView(view, user);
 }
 
 // ─── Router ───────────────────────────────────────────────────────────────────
@@ -130,12 +119,24 @@ async function route(): Promise<void> {
   }
 
   if (path === '/remit') {
-    pendingQuote = null;
     await showRemit(cachedUser);
     return;
   }
   if (path === '/receive') {
     renderReceiveView(view, cachedUser);
+    return;
+  }
+  if (path === '/savings') {
+    await renderSavingsView(view);
+    return;
+  }
+  if (path === '/shop') {
+    renderShopView(view);
+    return;
+  }
+  if (path.startsWith('/shop/')) {
+    const storeId = path.slice('/shop/'.length);
+    await renderStoreView(view, cachedUser, storeId);
     return;
   }
   if (path === '/news') {

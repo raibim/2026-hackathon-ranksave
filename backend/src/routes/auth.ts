@@ -107,12 +107,16 @@ authRouter.get('/me', requireAuth, async (req, res, next) => {
 // PATCH /api/auth/me
 authRouter.patch('/me', requireAuth, async (req, res, next) => {
   try {
-    const { displayName, email, password, walletAddress, avatar } = req.body as {
+    const { displayName, email, password, walletAddress, avatar,
+            savingsWalletAddress, savingsPercent, savingsEnabled } = req.body as {
       displayName?: string;
       email?: string;
       password?: string;
       walletAddress?: string;
       avatar?: string;
+      savingsWalletAddress?: string;
+      savingsPercent?: number;
+      savingsEnabled?: boolean;
     };
 
     if (avatar && avatar.length > MAX_AVATAR_BYTES * 1.4) {
@@ -137,6 +141,21 @@ authRouter.patch('/me', requireAuth, async (req, res, next) => {
     }
     if (avatar !== undefined) updates.avatar = avatar || null;
     if (password)             updates.passwordHash = await bcrypt.hash(password, 10);
+
+    // ─── Pension savings settings ───────────────────────────────────────────
+    if (savingsWalletAddress !== undefined) {
+      const trimmed = savingsWalletAddress.trim();
+      updates.savingsWalletAddress = trimmed ? normaliseWalletAddress(trimmed) : null;
+    }
+    if (savingsPercent !== undefined) {
+      const pct = Math.round(Number(savingsPercent));
+      if (Number.isNaN(pct) || pct < 0 || pct > 100) {
+        res.status(400).json({ error: 'savingsPercent must be between 0 and 100' });
+        return;
+      }
+      updates.savingsPercent = pct;
+    }
+    if (savingsEnabled !== undefined) updates.savingsEnabled = Boolean(savingsEnabled);
 
     if (Object.keys(updates).length === 0) {
       res.status(400).json({ error: 'No fields to update' });

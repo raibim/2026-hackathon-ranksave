@@ -19,6 +19,12 @@ export interface WalletInfo {
   assetScale: number;
 }
 
+export interface Money {
+  value:      string;
+  assetCode:  string;
+  assetScale: number;
+}
+
 export interface QuoteResponse {
   transactionId: string;
   paymentType:   PaymentType;
@@ -27,6 +33,12 @@ export interface QuoteResponse {
     receiveAmount: { value: string; assetCode: string; assetScale: number };
     expiresAt?:    string;
   };
+  /** Present when the user has pension auto-save on: the extra amount charged on
+   *  top of the bill into their own savings wallet, funded by the same consent. */
+  savings?: {
+    transactionId: string;
+    amount:        { value: string; assetCode: string; assetScale: number };
+  } | null;
 }
 
 export interface Transaction {
@@ -50,6 +62,13 @@ export interface Transaction {
   createdAt:             string;
   recipientName:         string | null;
   recipientId?:          string | null;
+  /** The linked pension top-up's outcome, when this payment had auto-save on. */
+  savings?: {
+    status:      'PENDING' | 'AWAITING_GRANT' | 'COMPLETED' | 'FAILED';
+    debitAmount: string | null;
+    assetCode:   string;
+    assetScale:  number;
+  } | null;
 }
 
 /** One row of /api/remit/history — a payment the user sent or received. */
@@ -83,6 +102,30 @@ export interface User {
   email:         string;
   avatar:        string | null;
   walletAddress: string | null;
+  // Pension auto-save settings
+  savingsWalletAddress?: string | null;
+  savingsPercent?:       number | null;
+  savingsEnabled?:       boolean | null;
+}
+
+/** GET /api/savings — the pension dashboard payload. */
+export interface SavingsSummary {
+  enabled:       boolean;
+  percent:       number;
+  walletAddress: string | null;
+  totalSaved:    { value: string; assetCode: string | null; assetScale: number | null };
+  contributions: Array<{
+    id:                  string;
+    status:              'PENDING' | 'AWAITING_GRANT' | 'COMPLETED' | 'FAILED';
+    debitAmount:         string | null;
+    assetCode:           string;
+    assetScale:          number;
+    receiverWalletAddress: string;
+    parentTransactionId: string | null;
+    outgoingPaymentUrl:  string | null;
+    errorMessage:        string | null;
+    createdAt:           string;
+  }>;
 }
 
 export interface UserSearchResult {
@@ -229,6 +272,10 @@ export const api = {
       get<User>('/api/auth/me', true),
     update: (body: Partial<User & { password: string }>) =>
       patch<User>('/api/auth/me', body),
+  },
+
+  savings: {
+    get: () => get<SavingsSummary>('/api/savings', true),
   },
 
   users: {

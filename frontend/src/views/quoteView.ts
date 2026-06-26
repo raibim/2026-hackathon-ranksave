@@ -36,10 +36,16 @@ export function presetRecipient(user: UserSearchResult | null): void {
   selectedRecipient = user;
 }
 
+// Take a freshly created quote straight to the wallet's consent page, collapsing
+// the old "Get Quote" → "Authorise" two-step into a single action.
+async function authorizeAndRedirect(quoteRes: QuoteResponse): Promise<void> {
+  const { interactUrl } = await api.consent(quoteRes.transactionId);
+  window.location.href = interactUrl;
+}
+
 export function renderQuoteView(
   container: HTMLElement,
-  user: User,
-  onQuote: (res: QuoteResponse) => void
+  user: User
 ): void {
   const noWallet = !user.walletAddress;
 
@@ -47,8 +53,8 @@ export function renderQuoteView(
     <div id="incoming-requests"></div>
     <div class="card send-card">
       <div class="send-header">
-        <h2 class="send-title">Send Money</h2>
-        <p class="send-subtitle">Live exchange rates, no hidden fees.</p>
+        <h2 class="send-title">Send &amp; stack 💸</h2>
+        <p class="send-subtitle">Pay anyone — and stack a little for future you.</p>
       </div>
 
       ${noWallet ? `
@@ -85,7 +91,7 @@ export function renderQuoteView(
         <hr class="divider" />
 
         <div class="field">
-          <label for="amount">Amount</label>
+          <label for="amount">Amount the recipient receives</label>
           <div class="amount-wrap">
             <input
               id="amount" name="amount" type="number" min="0.01" step="any" class="input"
@@ -96,29 +102,11 @@ export function renderQuoteView(
           </div>
         </div>
 
-        <div class="field">
-          <label>Payment Type</label>
-          <div class="radio-group">
-            <label>
-              <input type="radio" name="paymentType" value="FIXED_SEND" checked />
-              <span>
-                <strong>Fixed Send</strong>
-                <span class="muted"> — you specify exactly what you pay</span>
-              </span>
-            </label>
-            <label>
-              <input type="radio" name="paymentType" value="FIXED_RECEIVE" />
-              <span>
-                <strong>Fixed Receive</strong>
-                <span class="muted"> — recipient gets an exact amount</span>
-              </span>
-            </label>
-          </div>
-        </div>
+        <div id="pay-breakdown" class="quote-summary pay-breakdown" hidden></div>
 
         <div id="quote-error" class="error-msg" hidden></div>
         <button type="submit" class="btn btn-africa-primary" id="quote-btn" ${noWallet ? 'disabled' : ''}>
-          Get Quote →
+          Authorize &amp; Pay →
         </button>
       </form>
     </div>
@@ -134,21 +122,49 @@ export function renderQuoteView(
   const receiverDisplay = container.querySelector<HTMLDivElement>('#receiver-display')!;
   const amountInput     = container.querySelector<HTMLInputElement>('#amount')!;
   const amountCurrency  = container.querySelector<HTMLSpanElement>('#amount-currency')!;
+  const breakdownBox    = container.querySelector<HTMLDivElement>('#pay-breakdown')!;
 
-  let senderWalletInfo: WalletInfo | null    = null;
+  // Always FIXED_RECEIVE: the user enters exactly what the recipient should get,
+  // denominated in the recipient's currency.
+  const paymentType = 'FIXED_RECEIVE' as const;
   let recipientWalletInfo: WalletInfo | null = null;
-  let currentPaymentType: 'FIXED_SEND' | 'FIXED_RECEIVE' = 'FIXED_SEND';
+
+  const savingsOn      = Boolean(user.savingsEnabled) && (user.savingsPercent ?? 0) > 0;
+  const savingsPercent = user.savingsPercent ?? 0;
 
   function updateAmountCurrency(): void {
-    const info = currentPaymentType === 'FIXED_SEND' ? senderWalletInfo : recipientWalletInfo;
-    amountCurrency.textContent = info?.assetCode ?? '—';
+    amountCurrency.textContent = recipientWalletInfo?.assetCode ?? '—';
   }
 
-  // Resolve sender wallet currency on load
-  if (user.walletAddress) {
-    api.walletInfo(user.walletAddress)
-      .then(info => { senderWalletInfo = info; updateAmountCurrency(); })
-      .catch(() => {});
+  // Live breakdown shown right on the form: the recipient amount plus the pension
+  // top-up that rides along, so the user sees everything before the single approval.
+  function updateBreakdown(): void {
+    const raw  = parseFloat(amountInput.value);
+    const code = recipientWalletInfo?.assetCode;
+    if (!code || isNaN(raw) || raw <= 0) { breakdownBox.hidden = true; return; }
+
+    const fmt  = (n: number) => `${n.toFixed(2)} ${code}`;
+    const save = savingsOn ? (raw * savingsPercent) / 100 : 0;
+
+    breakdownBox.innerHTML = `
+      <div class="summary-row">
+        <span class="label">Recipient receives</span>
+        <span class="value">${fmt(raw)}</span>
+      </div>
+      ${savingsOn ? `
+        <div class="summary-row summary-row-savings">
+          <span class="label">🏦 Pension auto-save (${savingsPercent}%)</span>
+          <span class="value">+ ${fmt(save)}</span>
+        </div>
+        <hr class="divider" style="margin:0" />
+        <div class="summary-row summary-row-total">
+          <span class="label"><strong>You pay about</strong></span>
+          <span class="value"><strong>${fmt(raw + save)}</strong></span>
+        </div>
+        <p class="muted">One approval covers both — your wallet will show the exact total, and your payment always comes first.</p>
+      ` : ''}
+    `;
+    breakdownBox.hidden = false;
   }
 
   function renderRecipientCard(result: UserSearchResult, currency: string | null): void {
@@ -181,18 +197,13 @@ export function renderQuoteView(
       }
       const tag = receiverDisplay.querySelector<HTMLSpanElement>('#recipient-currency-tag');
       if (tag) tag.textContent = recipientWalletInfo?.assetCode ?? '?';
-      if (currentPaymentType === 'FIXED_RECEIVE') updateAmountCurrency();
+      updateAmountCurrency();
+      updateBreakdown();
     }
   }
 
-  // Swap currency and clear amount on payment type change
-  form.querySelectorAll<HTMLInputElement>('input[name="paymentType"]').forEach(radio => {
-    radio.addEventListener('change', () => {
-      currentPaymentType = radio.value as 'FIXED_SEND' | 'FIXED_RECEIVE';
-      amountInput.value  = '';
-      updateAmountCurrency();
-    });
-  });
+  // Recompute the live breakdown as the user types.
+  amountInput.addEventListener('input', updateBreakdown);
 
   async function doSearch(): Promise<void> {
     const q = searchInput.value.trim();
@@ -282,7 +293,7 @@ export function renderQuoteView(
         reqErr.hidden      = true;
         try {
           const result = await api.requests.fulfill(payBtn.dataset.pay!);
-          onQuote(result); // → consent view, then the GNAP redirect flow
+          await authorizeAndRedirect(result); // quote → consent → wallet, in one go
         } catch (err: unknown) {
           reqErr.textContent = err instanceof Error ? err.message : String(err);
           reqErr.hidden      = false;
@@ -329,44 +340,41 @@ export function renderQuoteView(
       return;
     }
 
-    const data        = new FormData(form);
-    const paymentType = data.get('paymentType') as 'FIXED_SEND' | 'FIXED_RECEIVE';
-    const activeInfo  = paymentType === 'FIXED_SEND' ? senderWalletInfo : recipientWalletInfo;
-
-    if (!activeInfo) {
+    if (!recipientWalletInfo) {
       errDiv.textContent = 'Currency info not yet loaded — please wait a moment and try again.';
       errDiv.hidden      = false;
       return;
     }
 
-    const rawAmount = parseFloat(data.get('amount') as string);
+    const rawAmount = parseFloat(amountInput.value);
     if (isNaN(rawAmount) || rawAmount <= 0) {
       errDiv.textContent = 'Please enter a valid amount greater than 0.';
       errDiv.hidden      = false;
       return;
     }
 
-    const smallestUnit = Math.round(rawAmount * 10 ** activeInfo.assetScale).toString();
+    const smallestUnit = Math.round(rawAmount * 10 ** recipientWalletInfo.assetScale).toString();
 
     btn.disabled    = true;
-    btn.textContent = 'Fetching quote…';
+    btn.textContent = 'Authorizing…';
     errDiv.hidden   = true;
 
     try {
+      // One action: quote the payment (which also sets up the savings top-up),
+      // request the single combined consent, and redirect to the wallet.
       const result = await api.quote({
         senderWalletAddress:   user.walletAddress!,
         receiverWalletAddress: receiverWallet,
         amount:                smallestUnit,
         paymentType,
       });
-      onQuote(result);
+      await authorizeAndRedirect(result);
     } catch (err: unknown) {
       const msg      = err instanceof Error ? err.message : String(err);
       errDiv.textContent = msg;
       errDiv.hidden  = false;
-    } finally {
       btn.disabled    = false;
-      btn.textContent = 'Get Quote →';
+      btn.textContent = 'Authorize & Pay →';
     }
   });
 }
